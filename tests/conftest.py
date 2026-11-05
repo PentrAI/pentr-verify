@@ -33,7 +33,7 @@ def _zip_from_dir(src: Path, dest: Path) -> Path:
 
 
 @pytest.fixture
-def locker_material():
+def locker_material(request):
     """Build a real sealed run's bytes using the same primitives the platform seal uses."""
     run_id = "11111111-1111-1111-1111-111111111111"
     blobs = {}
@@ -54,7 +54,7 @@ def locker_material():
         run_id=run_id, engagement_id=run_id, framework="soc2",
         scope_in=["10.0.0.0/24"], scope_out=[], rules={"max_duration_minutes": 60},
         started_at="2026-08-26T00:00:00+00:00", ended_at="2026-08-26T01:00:00+00:00",
-        entries=entries,
+        entries=entries, completeness=getattr(request, "param", None),
     )
     chain_head = json.loads(manifest_bytes)["chain_head"]
 

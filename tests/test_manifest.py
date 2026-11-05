@@ -18,12 +18,12 @@ def _entries():
     ]
 
 
-def _build():
+def _build(**kw):
     return build_manifest(
         run_id="run-1", engagement_id="run-1", framework="soc2",
         scope_in=["10.0.0.0/24"], scope_out=[], rules={"max_duration_minutes": 60},
         started_at="2026-08-26T00:00:00+00:00", ended_at="2026-08-26T00:05:00+00:00",
-        entries=_entries())
+        entries=_entries(), **kw)
 
 
 def test_manifest_sha_matches_bytes():
@@ -51,3 +51,26 @@ def test_scope_digest_is_order_independent_for_rules_keys():
     a = scope_digest(["x"], ["y"], {"a": 1, "b": 2})
     b = scope_digest(["x"], ["y"], {"b": 2, "a": 1})
     assert a == b
+
+
+def test_completeness_omitted_when_none_is_byte_identical():
+    without, sha_without = _build()
+    explicit, sha_explicit = _build(completeness=None)
+    assert without == explicit and sha_without == sha_explicit
+    assert "completeness" not in json.loads(without)["run"]
+
+
+def test_completeness_partial_is_written_to_run():
+    manifest_bytes, _ = _build(completeness="partial")
+    assert json.loads(manifest_bytes)["run"]["completeness"] == "partial"
+
+
+def test_completeness_complete_is_written_to_run():
+    manifest_bytes, _ = _build(completeness="complete")
+    assert json.loads(manifest_bytes)["run"]["completeness"] == "complete"
+
+
+def test_completeness_rejects_unknown_value():
+    import pytest
+    with pytest.raises(ValueError):
+        _build(completeness="bogus")

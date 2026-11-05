@@ -7,6 +7,7 @@ from pentr_verify.hash_chain import EntryInput, compute_chain, genesis
 
 VERSION = "pentr-locker-1"
 ALGORITHM = "sha256-linear-v1"
+COMPLETENESS_VALUES = ("complete", "partial")
 
 
 def _canon_bytes(obj) -> bytes:
@@ -21,7 +22,12 @@ def scope_digest(scope_in: list[str], scope_out: list[str], rules: dict) -> str:
 def build_manifest(*, run_id: str, engagement_id: str, framework: str,
                    scope_in: list[str], scope_out: list[str], rules: dict,
                    started_at: str | None, ended_at: str | None,
-                   entries: list[EntryInput]) -> tuple[bytes, str]:
+                   entries: list[EntryInput],
+                   completeness: str | None = None) -> tuple[bytes, str]:
+    if completeness is not None and completeness not in COMPLETENESS_VALUES:
+        raise ValueError(
+            f"completeness must be one of {COMPLETENESS_VALUES} or None, "
+            f"got {completeness!r}")
     entry_hashes, chain_head = compute_chain(run_id, entries)
     manifest = {
         "version": VERSION,
@@ -52,5 +58,8 @@ def build_manifest(*, run_id: str, engagement_id: str, framework: str,
         "chain_head": chain_head,
         "entry_count": len(entries),
     }
+    if completeness is not None:
+        # Omitted when None so manifests without it stay byte-identical to 0.1.0.
+        manifest["run"]["completeness"] = completeness
     manifest_bytes = _canon_bytes(manifest)
     return manifest_bytes, hashlib.sha256(manifest_bytes).hexdigest()
