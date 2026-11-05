@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from pentr_verify import cli, signing
 
 
@@ -84,3 +86,31 @@ def test_hex_key_file_is_accepted(good_locker, locker_material, tmp_path):
     keyfile.write_text(locker_material["public_raw"].hex())
 
     assert cli.run([str(good_locker), "--key", str(keyfile)]) == 0
+
+
+PARTIAL_LINE = ("PARTIAL RUN: the run stopped before completion; this locker "
+                "holds the evidence gathered up to that point")
+
+
+def test_complete_locker_has_no_partial_line(good_locker, capsys):
+    cli.run([str(good_locker)])
+
+    assert "PARTIAL RUN" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("locker_material", ["partial"], indirect=True)
+def test_partial_locker_prints_notice_and_exits_zero(good_locker, capsys):
+    code = cli.run([str(good_locker)])
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "PASS" in out
+    assert PARTIAL_LINE in out
+
+
+@pytest.mark.parametrize("locker_material", ["partial"], indirect=True)
+def test_partial_locker_json_reports_completeness(good_locker, capsys):
+    code = cli.run([str(good_locker), "--json"])
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["completeness"] == "partial"

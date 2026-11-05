@@ -530,3 +530,34 @@ def test_size_only_tamper_fails_size_not_hash(good_locker, locker_material):
     codes = {f.code for f in report.failures}
     assert "blob_size_mismatch" in codes
     assert "blob_hash_mismatch" not in codes
+
+
+def test_completeness_defaults_to_complete(good_locker):
+    report = locker_mod.verify_locker(locker_mod.open_locker(good_locker))
+
+    assert report.ok is True
+    assert report.completeness == "complete"
+    assert report.to_dict()["completeness"] == "complete"
+
+
+@pytest.mark.parametrize("locker_material", ["partial"], indirect=True)
+def test_partial_locker_verifies_and_reports_partial(good_locker):
+    report = locker_mod.verify_locker(locker_mod.open_locker(good_locker))
+
+    assert report.ok is True
+    assert report.completeness == "partial"
+    assert report.to_dict()["completeness"] == "partial"
+
+
+@pytest.mark.parametrize("locker_material", ["partial"], indirect=True)
+def test_tampered_completeness_fails_verification(good_locker):
+    path = good_locker / "manifest.json"
+    raw = path.read_bytes()
+    assert b'"completeness":"partial"' in raw
+    path.write_bytes(raw.replace(b'"completeness":"partial"',
+                                 b'"completeness":"complete"'))
+
+    report = locker_mod.verify_locker(locker_mod.open_locker(good_locker))
+
+    assert report.ok is False
+    assert [f.code for f in report.failures] == ["manifest_binding_mismatch"]

@@ -57,6 +57,17 @@ README.txt             # human instructions
 artifacts/<sha256>     # one file per manifest entry, named by its SHA-256
 ```
 
+## Run completeness
+
+The signed manifest may carry `run.completeness`, either `"complete"` or
+`"partial"`. A partial run stopped before finishing and the locker holds the
+evidence gathered up to that point. Because the manifest hash is signed, the
+field cannot be altered without failing verification. Lockers that omit it
+(version 0.1.0 and earlier) are reported as `"complete"`. `pentr-verify` prints
+a `PARTIAL RUN` line on a PASS of a partial locker (exit code stays 0), and
+`--json` output includes `"completeness"`. The manifest `version` is unchanged
+(`pentr-locker-1`).
+
 ## What is checked
 
 1. `seal.json` names a known locker format and algorithms.

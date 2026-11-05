@@ -144,6 +144,7 @@ class VerifyReport:
     pinned: bool
     key_id: str | None = None
     run_id: str | None = None
+    completeness: str = "complete"
     chain_head: str | None = None
     entry_count: int = 0
     signed_at: str | None = None
@@ -156,6 +157,7 @@ class VerifyReport:
             "pinned": self.pinned,
             "key_id": self.key_id,
             "run_id": self.run_id,
+            "completeness": self.completeness,
             "chain_head": self.chain_head,
             "entry_count": self.entry_count,
             "signed_at": self.signed_at,
@@ -361,6 +363,7 @@ def verify_locker(locker: Locker, *,
     run = manifest.get("run") or {}
     if run.get("engagement_id") is not None:
         report.run_id = str(run["engagement_id"])
+    report.completeness = str(run.get("completeness", "complete"))
 
     if manifest.get("version") != manifest_mod.VERSION:
         report.failures.append(Failure(

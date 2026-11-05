@@ -62,6 +62,10 @@ def render_text(report: VerifyReport, quiet: bool = False) -> str:
 
     if report.ok:
         lines.append("PASS — evidence locker verified")
+        if report.completeness == "partial":
+            lines.append(
+                "PARTIAL RUN: the run stopped before completion; this locker "
+                "holds the evidence gathered up to that point")
     else:
         lines.append("FAIL — evidence locker did NOT verify")
         for f in report.failures:
