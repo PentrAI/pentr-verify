@@ -57,6 +57,13 @@ README.txt             # human instructions
 artifacts/<sha256>     # one file per manifest entry, named by its SHA-256
 ```
 
+Nothing else belongs in a locker. A directory or zip holding any other file,
+a subdirectory under `artifacts/`, or (in a directory) a symlink is refused
+with exit code 2, before any check runs. A PASS therefore covers every file in
+the locker you were given, not only the files the manifest lists. File managers
+can add their own files to an unpacked folder (`.DS_Store`, `Thumbs.db`):
+verify the zip as received, or remove them.
+
 ## Run completeness
 
 The signed manifest may carry `run.completeness`, either `"complete"` or
@@ -77,7 +84,8 @@ a `PARTIAL RUN` line on a PASS of a partial locker (exit code stays 0), and
 5. The chain's genesis matches the run id.
 6. Every entry hash and the chain head recompute from the entry metadata.
 7. Every artifact exists, has the listed size, and hashes to its name.
-8. No artifact is present that the manifest does not list.
+8. No artifact is present that the manifest does not list, and the locker holds
+   nothing outside the layout above.
 9. Every claim in `seal.json` matches the signed manifest.
 
 Every failure is reported with a stable code (`signature_invalid`,

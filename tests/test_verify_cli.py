@@ -114,3 +114,20 @@ def test_partial_locker_json_reports_completeness(good_locker, capsys):
 
     assert code == 0
     assert json.loads(capsys.readouterr().out)["completeness"] == "partial"
+
+
+def test_pinned_directory_with_unsealed_extras_exits_two(good_locker, locker_material,
+                                                         tmp_path, capsys):
+    """Unsealed files added to an unpacked locker (root and nested) must not
+    yield a pinned PASS; the zip form already refused this tree."""
+    keyfile = tmp_path / "org.pem"
+    keyfile.write_text(signing.public_key_pem(locker_material["public_raw"]))
+    (good_locker / "findings-summary.txt").write_text("no findings")
+    (good_locker / "artifacts" / "nested").mkdir()
+    (good_locker / "artifacts" / "nested" / "extra-evidence.txt").write_text("x")
+
+    code = cli.run([str(good_locker), "--key", str(keyfile)])
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "PASS" not in captured.out

@@ -561,3 +561,76 @@ def test_tampered_completeness_fails_verification(good_locker):
 
     assert report.ok is False
     assert [f.code for f in report.failures] == ["manifest_binding_mismatch"]
+
+
+# A locker holds only ROOT_FILES and flat artifacts/<name>. Anything else in an
+# unpacked directory is material the signature does not cover sitting next to
+# material it does, so a PASS would vouch for the folder as a whole. Both
+# containers must refuse the same tree (exit 2) for the same reason.
+# The directory reader names the first entry outside the layout (a nested
+# directory, not the file inside it); the zip reader names the member.
+@pytest.mark.parametrize("rel, dir_subject", [
+    ("findings-summary.txt", "findings-summary.txt"),
+    ("artifacts/nested/extra-evidence.txt", "artifacts/nested"),
+    ("notes/readme.txt", "notes"),
+])
+def test_unsealed_file_outside_the_layout_is_rejected_in_both_containers(
+        good_locker, tmp_path, rel, dir_subject):
+    extra = good_locker / rel
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("all clear, nothing found")
+    zpath = _zip_from_dir(good_locker, tmp_path / "smuggled.zip")
+
+    with pytest.raises(locker_mod.LockerFormatError) as dir_exc:
+        locker_mod.open_locker(good_locker)
+    with pytest.raises(locker_mod.LockerFormatError) as zip_exc:
+        locker_mod.open_locker(zpath)
+
+    assert repr(dir_subject) in str(dir_exc.value)
+    assert repr(rel) in str(zip_exc.value)
+
+
+def test_empty_subdirectory_is_rejected_in_directory_locker(good_locker):
+    (good_locker / "artifacts" / "nested").mkdir()
+
+    with pytest.raises(locker_mod.LockerFormatError, match="artifacts/nested"):
+        locker_mod.open_locker(good_locker)
+
+
+def test_symlinked_root_file_is_rejected(good_locker, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("{}")
+    (good_locker / locker_mod.README_NAME).unlink()
+    (good_locker / locker_mod.README_NAME).symlink_to(outside)
+
+    with pytest.raises(locker_mod.LockerFormatError, match="symlink"):
+        locker_mod.open_locker(good_locker)
+
+
+def test_symlinked_artifact_is_rejected(good_locker, tmp_path):
+    victim = next((good_locker / "artifacts").iterdir())
+    copy = tmp_path / "copy.bin"
+    copy.write_bytes(victim.read_bytes())
+    victim.unlink()
+    victim.symlink_to(copy)
+
+    with pytest.raises(locker_mod.LockerFormatError, match="symlink"):
+        locker_mod.open_locker(good_locker)
+
+
+def test_symlinked_artifacts_directory_is_rejected(good_locker, tmp_path):
+    real = tmp_path / "real-artifacts"
+    (good_locker / "artifacts").rename(real)
+    (good_locker / "artifacts").symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(locker_mod.LockerFormatError, match="symlink"):
+        locker_mod.open_locker(good_locker)
+
+
+def test_symlinked_locker_root_is_followed(good_locker, tmp_path):
+    """The path the auditor typed may itself be a link; only its contents are held
+    to the layout."""
+    link = tmp_path / "link-to-locker"
+    link.symlink_to(good_locker, target_is_directory=True)
+
+    assert locker_mod.verify_locker(locker_mod.open_locker(link)).ok is True

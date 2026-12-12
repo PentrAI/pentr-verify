@@ -68,6 +68,21 @@ def _escapes_locker_root(name: str) -> bool:
     return ".." in _PATH_SEPARATOR.split(name)
 
 
+def _in_locker_layout(name: str) -> bool:
+    """True if a member path belongs in a locker: a root file or artifacts/<name>.
+
+    The one allowlist both containers enforce when they are opened. A flat
+    artifacts/<anything> passes even when the name is not 64 hex, so stage 9
+    can report it as unlisted_blob; anything else (an extra root file, a nested
+    path) is refused, because a PASS would otherwise vouch for a folder holding
+    material the signature never covered.
+    """
+    if name in ROOT_FILES:
+        return True
+    rest = name[len("artifacts/"):] if name.startswith("artifacts/") else None
+    return bool(rest) and "/" not in rest
+
+
 def _validate_member_name(name: str) -> None:
     """Validate that a member name is in the locker allowlist.
 
@@ -197,6 +212,48 @@ class _DirLocker(Locker):
     def __init__(self, root: Path) -> None:
         super().__init__(str(root))
         self._root = root
+        self._check_layout()
+
+    def _check_layout(self) -> None:
+        """Hold the directory to the same allowlist the zip reader enforces.
+
+        Every entry is enumerated, not just the ones verification reads: an
+        extra root file or a nested artifacts/ path is never looked at by
+        verify_locker, so without this an unpacked locker could carry unsealed
+        "evidence" next to sealed evidence and still PASS. Symlinks are refused
+        inside the locker (the path given for the locker itself may still be one): a link can point outside
+        the locker, and a zip cannot express one, so the two containers would
+        disagree about it.
+        """
+        def entries(directory: Path, prefix: str):
+            try:
+                children = sorted(directory.iterdir())
+            except OSError as exc:
+                raise LockerFormatError(
+                    f"cannot list {prefix or 'the locker'}: {exc}") from exc
+            for child in children:
+                yield child, f"{prefix}{child.name}"
+
+        for path, name in entries(self._root, ""):
+            if path.is_symlink():
+                raise LockerFormatError(
+                    f"symlink in locker directory: {name!r}")
+            if name == "artifacts" and path.is_dir():
+                for apath, aname in entries(path, "artifacts/"):
+                    if apath.is_symlink():
+                        raise LockerFormatError(
+                            f"symlink in locker directory: {aname!r}")
+                    if not apath.is_file():
+                        raise LockerFormatError(
+                            f"unexpected entry in locker directory: {aname!r}"
+                            + (" (a locker has no subdirectories under artifacts/)"
+                               if apath.is_dir() else ""))
+                continue
+            if not path.is_file() or not _in_locker_layout(name):
+                raise LockerFormatError(
+                    f"unexpected entry in locker directory: {name!r} "
+                    f"(a locker holds only {', '.join(sorted(ROOT_FILES))} "
+                    f"and artifacts/)")
 
     def _read_member(self, name: str) -> bytes:
         path = self._root / name
@@ -246,12 +303,9 @@ class _ZipLocker(Locker):
             if _escapes_locker_root(name):
                 raise LockerFormatError(
                     f"hostile member path in locker zip: {name!r}")
-            if name in ROOT_FILES:
-                continue
-            rest = name[len("artifacts/"):] if name.startswith("artifacts/") else None
-            if rest is not None and rest and "/" not in rest:
-                continue
-            raise LockerFormatError(f"unexpected member in locker zip: {name!r}")
+            if not _in_locker_layout(name):
+                raise LockerFormatError(
+                    f"unexpected member in locker zip: {name!r}")
 
     def _read_member(self, name: str) -> bytes:
         if name not in self._names:
