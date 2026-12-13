@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import struct
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -93,6 +94,90 @@ def _validate_member_name(name: str) -> None:
     if name in ROOT_FILES or _ARTIFACT_MEMBER.match(name):
         return
     raise LockerFormatError(f"not a valid locker member: {name!r}")
+
+
+_LOCAL_HEADER_SIG = b"PK\x03\x04"
+_DATA_DESCRIPTOR_SIG = b"PK\x07\x08"
+_LOCAL_HEADER_LEN = 30
+_ZIP64_EXTRA_ID = 0x0001
+_FLAG_DATA_DESCRIPTOR = 0x08
+_FLAG_UTF8 = 0x800
+
+
+def _has_zip64_extra(extra: bytes) -> bool:
+    i = 0
+    while i + 4 <= len(extra):
+        field_id, size = struct.unpack_from("<HH", extra, i)
+        if field_id == _ZIP64_EXTRA_ID:
+            return True
+        i += 4 + size
+    return False
+
+
+def _check_zip_byte_layout(path: Path, infos: list[zipfile.ZipInfo],
+                           central_dir_offset: int) -> None:
+    """Refuse a zip whose bytes are not exactly its members, back to back.
+
+    zipfile reads only through the central directory, so it never sees bytes
+    the directory does not point at: leading data (zipfile shifts every offset
+    past it), a gap between members, or overlapping members. A streaming
+    reader that scans local headers does see them, so a forged local entry
+    hidden there would be read by the auditor's unzip tool while pentr-verify
+    passes the genuine one. The same goes for a local header whose name
+    differs from its directory entry. Every member's local header, data and
+    optional data descriptor must tile the archive from offset 0 to the
+    central directory, with nothing in between.
+    """
+    spans: list[tuple[int, int, str]] = []
+    try:
+        fh = path.open("rb")
+    except OSError as exc:
+        raise LockerFormatError(f"not a readable zip: {path}") from exc
+    with fh:
+        for info in infos:
+            fh.seek(info.header_offset)
+            header = fh.read(_LOCAL_HEADER_LEN)
+            if len(header) != _LOCAL_HEADER_LEN or header[:4] != _LOCAL_HEADER_SIG:
+                raise LockerFormatError(
+                    f"no local header where the zip directory places "
+                    f"{info.filename!r}")
+            (flags,) = struct.unpack_from("<H", header, 6)
+            name_len, extra_len = struct.unpack_from("<HH", header, 26)
+            raw_name = fh.read(name_len)
+            extra = fh.read(extra_len)
+            encoding = "utf-8" if flags & _FLAG_UTF8 else "cp437"
+            try:
+                local_name = raw_name.decode(encoding)
+            except UnicodeDecodeError:
+                local_name = None
+            if local_name != info.orig_filename:
+                raise LockerFormatError(
+                    f"zip local header names {raw_name!r} but the directory "
+                    f"names {info.orig_filename!r}")
+            end = (info.header_offset + _LOCAL_HEADER_LEN + name_len + extra_len
+                   + info.compress_size)
+            if flags & _FLAG_DATA_DESCRIPTOR:
+                fh.seek(end)
+                signed = fh.read(4) == _DATA_DESCRIPTOR_SIG
+                sizes = 16 if _has_zip64_extra(extra) else 8
+                end += (4 if signed else 0) + 4 + sizes  # [sig] crc32 sizes
+            spans.append((info.header_offset, end, info.filename))
+
+    position = 0
+    for start, end, name in sorted(spans):
+        if start != position:
+            what = "overlaps the previous member" if start < position else (
+                f"follows {start - position} bytes")
+            raise LockerFormatError(
+                f"zip member {name!r} {what} not accounted for by any member "
+                f"(offset {position}); refusing an archive other readers could "
+                f"read differently")
+        position = end
+    if position != central_dir_offset:
+        raise LockerFormatError(
+            f"zip bytes {position}-{central_dir_offset} before the directory are "
+            f"not accounted for by any member; refusing an archive other readers "
+            f"could read differently")
 
 
 class LockerFormatError(Exception):
@@ -286,7 +371,18 @@ class _ZipLocker(Locker):
             self._zf = zipfile.ZipFile(path)
         except (zipfile.BadZipFile, OSError) as exc:
             raise LockerFormatError(f"not a readable zip: {path}") from exc
-        self._names = {i.filename for i in self._zf.infolist() if not i.is_dir()}
+        infos = self._zf.infolist()
+        # zipfile resolves a duplicated name to its *last* entry, while
+        # first-match readers (Go archive/zip, `unzip -p`) return the first.
+        # The container is unsigned, so a forged copy placed ahead of a signed
+        # member would pass here and be what the auditor's tool shows.
+        seen: set[str] = set()
+        for info in infos:
+            if info.filename in seen:
+                raise LockerFormatError(
+                    f"duplicate member in locker zip: {info.filename!r}")
+            seen.add(info.filename)
+        self._names = {i.filename for i in infos if not i.is_dir()}
         # Validate every member up front. Nothing is extracted to disk, but an
         # absolute or traversing path is a hostile archive, not a typo, and an
         # unexpected *root* name means this is not a locker we understand.
@@ -306,6 +402,7 @@ class _ZipLocker(Locker):
             if not _in_locker_layout(name):
                 raise LockerFormatError(
                     f"unexpected member in locker zip: {name!r}")
+        _check_zip_byte_layout(path, infos, self._zf.start_dir)
 
     def _read_member(self, name: str) -> bytes:
         if name not in self._names:
