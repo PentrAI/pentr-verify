@@ -131,3 +131,28 @@ def test_pinned_directory_with_unsealed_extras_exits_two(good_locker, locker_mat
     assert code == 2
     captured = capsys.readouterr()
     assert "PASS" not in captured.out
+
+
+def test_pinned_zip_with_duplicate_signed_member_exits_two(good_locker, locker_material,
+                                                          tmp_path, capsys):
+    """A forged copy ahead of a sealed artifact: first-match readers return it,
+    zipfile returns the genuine one. The verdict must not be a PASS."""
+    import warnings
+    import zipfile
+
+    keyfile = tmp_path / "org.pem"
+    keyfile.write_text(signing.public_key_pem(locker_material["public_raw"]))
+    sha = next(iter(locker_material["blobs"]))
+    zpath = tmp_path / "tampered.zip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr(f"artifacts/{sha}", b"FORGED EVIDENCE")
+            for p in sorted(good_locker.rglob("*")):
+                if p.is_file():
+                    zf.write(p, p.relative_to(good_locker).as_posix())
+
+    code = cli.run([str(zpath), "--key", str(keyfile)])
+
+    assert code == 2
+    assert "PASS" not in capsys.readouterr().out

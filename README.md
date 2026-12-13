@@ -64,6 +64,11 @@ the locker you were given, not only the files the manifest lists. File managers
 can add their own files to an unpacked folder (`.DS_Store`, `Thumbs.db`):
 verify the zip as received, or remove them.
 
+A zip is also refused when another zip reader could see something other than
+what `pentr-verify` checks: a member name that appears twice, bytes that belong
+to no member (before the first one, between two, or overlapping), or a local
+header whose name differs from the zip's directory.
+
 ## Run completeness
 
 The signed manifest may carry `run.completeness`, either `"complete"` or

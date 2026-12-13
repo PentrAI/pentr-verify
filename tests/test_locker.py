@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import struct
+import warnings
 import zipfile
 
 import pytest
@@ -634,3 +636,153 @@ def test_symlinked_locker_root_is_followed(good_locker, tmp_path):
     link.symlink_to(good_locker, target_is_directory=True)
 
     assert locker_mod.verify_locker(locker_mod.open_locker(link)).ok is True
+
+
+# --- Zip parser differentials -------------------------------------------------
+# The zip container is not signed. Anything a different reader could surface
+# from the archive, but that pentr-verify does not check, is unsealed material
+# riding along with a PASS. Python's zipfile resolves a duplicated name to its
+# last entry and reads only through the central directory, while first-match
+# and streaming readers (Go archive/zip, `unzip -p`, local-header scanners) can
+# see something else. Each such archive must be refused at open (exit 2).
+
+def _locker_members(root):
+    return [(p.relative_to(root).as_posix(), p.read_bytes())
+            for p in sorted(root.rglob("*")) if p.is_file()]
+
+
+def _first_artifact(members):
+    return next(name for name, _ in members if name.startswith("artifacts/"))
+
+
+def test_duplicate_artifact_member_is_rejected(good_locker, tmp_path):
+    members = _locker_members(good_locker)
+    victim = _first_artifact(members)
+    zpath = tmp_path / "dup.zip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on duplicate names
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr(victim, b"FORGED EVIDENCE")
+            for name, data in members:
+                zf.writestr(name, data)
+
+    with pytest.raises(locker_mod.LockerFormatError, match="duplicate"):
+        locker_mod.open_locker(zpath)
+
+
+def test_duplicate_manifest_member_is_rejected(good_locker, tmp_path):
+    members = _locker_members(good_locker)
+    zpath = tmp_path / "dup-manifest.zip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr(locker_mod.MANIFEST_NAME, b'{"entries": []}')
+            for name, data in members:
+                zf.writestr(name, data)
+
+    with pytest.raises(locker_mod.LockerFormatError, match="duplicate"):
+        locker_mod.open_locker(zpath)
+
+
+def test_case_colliding_artifact_does_not_pass(good_locker, tmp_path):
+    """On a case-insensitive filesystem, extracting artifacts/<SHA> after
+    artifacts/<sha> replaces the sealed file. The upper-case name is not in the
+    manifest, so stage 9 already fails it as unlisted_blob (exit 1)."""
+    members = _locker_members(good_locker)
+    victim = _first_artifact(members)
+    forged = "artifacts/" + victim.split("/", 1)[1].upper()
+    zpath = tmp_path / "case.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for name, data in members:
+            zf.writestr(name, data)
+        zf.writestr(forged, b"FORGED EVIDENCE")
+
+    report = locker_mod.verify_locker(locker_mod.open_locker(zpath))
+
+    assert report.ok is False
+    assert [f.code for f in report.failures] == ["unlisted_blob"]
+
+
+def test_hidden_entry_before_the_first_member_is_rejected(good_locker, tmp_path):
+    """A forged local entry prepended to a genuine zip: zipfile treats it as
+    leading junk and reads the real members, a streaming reader returns it."""
+    members = _locker_members(good_locker)
+    victim = _first_artifact(members)
+    forged = tmp_path / "forged.zip"
+    with zipfile.ZipFile(forged, "w") as zf:
+        zf.writestr(victim, b"FORGED EVIDENCE")
+    genuine = _zip_from_dir(good_locker, tmp_path / "genuine.zip")
+    raw = forged.read_bytes()
+    local_entry = raw[:raw.index(b"PK\x01\x02")]  # its local header + data only
+    zpath = tmp_path / "prepended.zip"
+    zpath.write_bytes(local_entry + genuine.read_bytes())
+
+    with pytest.raises(locker_mod.LockerFormatError, match="not accounted for"):
+        locker_mod.open_locker(zpath)
+
+
+def test_bytes_between_members_are_rejected(good_locker, tmp_path):
+    # Streaming mode: zipfile cannot seek back over the junk, so it stays.
+    sink = _Unseekable()
+    with zipfile.ZipFile(sink, "w") as zf:
+        for i, (name, data) in enumerate(_locker_members(good_locker)):
+            zf.writestr(name, data)
+            if i == 0:
+                zf.fp.write(b"hidden bytes between two members")
+    zpath = tmp_path / "gap.zip"
+    zpath.write_bytes(sink.buf.getvalue())
+    assert b"hidden bytes" in zpath.read_bytes()
+
+    with pytest.raises(locker_mod.LockerFormatError, match="not accounted for"):
+        locker_mod.open_locker(zpath)
+
+
+def test_local_header_name_differing_from_central_directory_is_rejected(
+        good_locker, tmp_path):
+    zpath = _zip_from_dir(good_locker, tmp_path / "renamed.zip")
+    raw = bytearray(zpath.read_bytes())
+    name = _first_artifact(_locker_members(good_locker)).encode()
+    at = raw.index(name)  # first occurrence: the local header, not the directory
+    other = name[:-1] + (b"0" if name[-1:] != b"0" else b"1")
+    raw[at:at + len(name)] = other
+    zpath.write_bytes(bytes(raw))
+
+    with pytest.raises(locker_mod.LockerFormatError, match="local header"):
+        locker_mod.open_locker(zpath)
+
+
+class _Unseekable(io.RawIOBase):
+    """Forces zipfile to stream: data descriptors after every member."""
+
+    def __init__(self):
+        self.buf = io.BytesIO()
+
+    def writable(self):
+        return True
+
+    def write(self, b):
+        return self.buf.write(b)
+
+
+def test_streamed_zip_with_data_descriptors_still_passes(good_locker):
+    sink = _Unseekable()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in _locker_members(good_locker):
+            zf.writestr(name, data)
+    zpath = good_locker.parent / "streamed.zip"
+    zpath.write_bytes(sink.buf.getvalue())
+    assert b"PK\x07\x08" in zpath.read_bytes()  # really has data descriptors
+
+    assert locker_mod.verify_locker(locker_mod.open_locker(zpath)).ok is True
+
+
+def test_zip_with_archive_comment_and_directory_entries_still_passes(
+        good_locker, tmp_path):
+    zpath = tmp_path / "commented.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("artifacts/", b"")
+        for name, data in _locker_members(good_locker):
+            zf.writestr(name, data)
+        zf.comment = b"exported by pentr"
+
+    assert locker_mod.verify_locker(locker_mod.open_locker(zpath)).ok is True
